@@ -286,7 +286,7 @@
   .contact-grid{
     margin-top:64px;
     display:grid;
-    grid-template-columns:repeat(3, 1fr);
+    grid-template-columns:repeat(2, 1fr);
     gap:32px;
     border-top:1px solid var(--hairline);
     padding-top:36px;
@@ -312,14 +312,40 @@
     position:fixed; inset:0; z-index:200;
     background:rgba(10,9,7,0.96);
     display:none; align-items:center; justify-content:center;
-    padding:6vh 4vw;
+    overflow:hidden;
   }
   .lightbox.open{ display:flex; }
+  .lightbox-stage{
+    position:absolute; inset:64px 52px 110px;
+    display:flex; align-items:center; justify-content:center;
+    overflow:hidden; touch-action:none;
+  }
   .lightbox img{
-    max-width:100%; max-height:88vh; object-fit:contain;
+    flex:none; max-width:none; object-fit:contain;
+    user-select:none; -webkit-user-select:none;
+    transform-origin:center; visibility:hidden;
     box-shadow:0 30px 80px rgba(0,0,0,0.6);
   }
+  .lightbox-stage.zoomed{ cursor:grab; }
+  .lightbox-stage.dragging{ cursor:grabbing; }
+  .lightbox-tools{
+    z-index:2;
+    position:absolute; bottom:48px; left:0; right:0;
+    display:flex; justify-content:center; gap:8px; padding:0 8px;
+  }
+  .lightbox-tools button{
+    min-height:44px; padding:8px 12px; border:1px solid var(--hairline);
+    background:var(--bg); color:var(--ink); cursor:pointer;
+    font:12px 'IBM Plex Mono', monospace;
+  }
+  .lightbox-tools button:disabled{ opacity:0.4; cursor:default; }
+  .lightbox button:focus-visible{ outline:2px solid var(--ink); outline-offset:2px; }
+  @media (max-width: 600px){
+    .lightbox-stage{ left:8px; right:8px; }
+    .lightbox-tools button{ padding:8px; }
+  }
   .lightbox-close, .lightbox-prev, .lightbox-next{
+    z-index:2;
     position:absolute;
     background:none; border:none; color:#f2efe6;
     font-family:'IBM Plex Mono', monospace;
@@ -332,7 +358,7 @@
   .lightbox-prev{ left:10px; top:50%; transform:translateY(-50%); font-size:22px; }
   .lightbox-next{ right:10px; top:50%; transform:translateY(-50%); font-size:22px; }
   .lightbox-caption{
-    position:absolute; bottom:26px; left:0; right:0;
+    position:absolute; bottom:12px; left:0; right:0;
     text-align:center; color:#b8b2a0;
     font-family:'IBM Plex Mono', monospace; font-size:11px; letter-spacing:0.08em;
   }
@@ -538,16 +564,12 @@
 <section id="contatti" class="contact">
   <div class="eyebrow">Get in touch</div>
   <h2 class="contact-title">Sempre in cerca di nuovi <span class="accent">progetti</span> visuali.</h2>
-  <p class="contact-sub">Per qualsiasi richiesta — anche la più strana — scrivimi o chiamami.</p>
+  <p class="contact-sub">Per qualsiasi richiesta — anche la più strana — scrivimi.</p>
 
   <div class="contact-grid">
     <div class="contact-item">
       <div class="eyebrow">Email</div>
       <a href="mailto:silvio@silvioguala.com">silvio@silvioguala.com</a>
-    </div>
-    <div class="contact-item">
-      <div class="eyebrow">Mobile</div>
-      <a href="tel:+393388060773">+39 338 806 0773</a>
     </div>
     <div class="contact-item">
       <div class="eyebrow">Social</div>
@@ -565,11 +587,18 @@
 </footer>
 
 <!-- LIGHTBOX -->
-<div class="lightbox" id="lightbox">
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Visore fotografico" aria-hidden="true">
   <button class="lightbox-close" id="lb-close">Chiudi ✕</button>
-  <button class="lightbox-prev" id="lb-prev">‹</button>
-  <img id="lb-img" src="" alt="">
-  <button class="lightbox-next" id="lb-next">›</button>
+  <button class="lightbox-prev" id="lb-prev" aria-label="Foto precedente">‹</button>
+  <div class="lightbox-stage" id="lb-stage">
+    <img id="lb-img" alt="" draggable="false">
+  </div>
+  <button class="lightbox-next" id="lb-next" aria-label="Foto successiva">›</button>
+  <div class="lightbox-tools" aria-label="Zoom">
+    <button id="lb-zoom-in" type="button">Ingrandisci</button>
+    <button id="lb-zoom-out" type="button">Riduci</button>
+    <button id="lb-reset" type="button">Ripristina</button>
+  </div>
   <div class="lightbox-caption mono" id="lb-caption"></div>
 </div>
 
@@ -584,42 +613,174 @@
   const lightbox = document.getElementById('lightbox');
   const lbImg = document.getElementById('lb-img');
   const lbCaption = document.getElementById('lb-caption');
+  const lbStage = document.getElementById('lb-stage');
+  const zoomIn = document.getElementById('lb-zoom-in');
+  const zoomOut = document.getElementById('lb-zoom-out');
+  const reset = document.getElementById('lb-reset');
+  let zoom = 1, panX = 0, panY = 0, fitWidth = 0, fitHeight = 0;
+  let drag = null, returnFocus = null, previousOverflow = '';
+  let lastTap = null, suppressClick = false;
+
+  function endDrag(){
+    const pointer = drag;
+    drag = null;
+    if(pointer && lbStage.hasPointerCapture(pointer.id)) lbStage.releasePointerCapture(pointer.id);
+    lbStage.classList.remove('dragging');
+  }
+  function updateView(){
+    const maxX = Math.max(0, (fitWidth * zoom - lbStage.clientWidth) / 2);
+    const maxY = Math.max(0, (fitHeight * zoom - lbStage.clientHeight) / 2);
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+    lbImg.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+    lbStage.classList.toggle('zoomed', zoom > 1);
+    zoomIn.disabled = zoom >= 5;
+    zoomOut.disabled = zoom <= 1;
+  }
+  function resetView(){ lastTap = null; endDrag(); zoom = 1; panX = 0; panY = 0; updateView(); }
+  function fitImage(){
+    if(!lbImg.naturalWidth || !lightbox.classList.contains('open')) return;
+    const ratio = Math.min(lbStage.clientWidth / lbImg.naturalWidth, lbStage.clientHeight / lbImg.naturalHeight);
+    fitWidth = lbImg.naturalWidth * ratio;
+    fitHeight = lbImg.naturalHeight * ratio;
+    lbImg.style.width = `${fitWidth}px`;
+    lbImg.style.height = `${fitHeight}px`;
+    lbImg.style.visibility = 'visible';
+    updateView();
+  }
+  function changeZoom(factor){
+    lastTap = null;
+    endDrag();
+    zoom = Math.max(1, Math.min(5, zoom * factor));
+    if(zoom === 1){ panX = 0; panY = 0; }
+    updateView();
+  }
+  zoomIn.addEventListener('click', () => changeZoom(1.5));
+  zoomOut.addEventListener('click', () => changeZoom(1 / 1.5));
+  reset.addEventListener('click', resetView);
+  lbImg.addEventListener('load', fitImage);
+  window.addEventListener('resize', fitImage);
+  function toggleZoomAt(clientX, clientY){
+    if(zoom > 1){ resetView(); return; }
+    const rect = lbStage.getBoundingClientRect();
+    const x = clientX - rect.left - lbStage.clientWidth / 2;
+    const y = clientY - rect.top - lbStage.clientHeight / 2;
+    changeZoom(2);
+    // Keep the selected image point under the pointer, within the image bounds.
+    panX = -x;
+    panY = -y;
+    updateView();
+  }
+  lbStage.addEventListener('pointerdown', e => {
+    if(!e.isPrimary || e.button !== 0){ lastTap = null; endDrag(); return; }
+    suppressClick = false;
+    drag = { id:e.pointerId, x:e.clientX, y:e.clientY, panX, panY,
+      moved:false, onImage:e.target === lbImg, time:e.timeStamp, type:e.pointerType };
+    if(zoom > 1){
+      lbStage.setPointerCapture(e.pointerId);
+      lbStage.classList.add('dragging');
+      e.preventDefault();
+    }
+  });
+  lbStage.addEventListener('pointermove', e => {
+    if(!drag || drag.id !== e.pointerId) return;
+    if(Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8){
+      drag.moved = true;
+      lastTap = null;
+      suppressClick = true;
+    }
+    if(zoom <= 1) return;
+    panX = drag.panX + e.clientX - drag.x;
+    panY = drag.panY + e.clientY - drag.y;
+    updateView();
+  });
+  lbStage.addEventListener('pointerup', e => {
+    if(!drag || drag.id !== e.pointerId) return;
+    const pointer = drag;
+    endDrag();
+    const moved = pointer.moved || Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) > 8;
+    if(moved || !pointer.onImage || e.timeStamp - pointer.time > 300){
+      lastTap = null;
+      suppressClick = moved;
+      return;
+    }
+    if(lastTap && lastTap.type === pointer.type && e.timeStamp - lastTap.time <= 350 &&
+        Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 24){
+      lastTap = null;
+      suppressClick = true;
+      toggleZoomAt(e.clientX, e.clientY);
+      e.preventDefault();
+    } else {
+      lastTap = { x:e.clientX, y:e.clientY, time:e.timeStamp, type:pointer.type };
+    }
+  });
+  ['pointercancel', 'lostpointercapture'].forEach(type => lbStage.addEventListener(type, () => {
+    if(drag){ lastTap = null; suppressClick = true; endDrag(); }
+  }));
+  lbImg.addEventListener('dblclick', e => e.preventDefault());
   let currentGallery = [];
   let currentIndex = 0;
 
   function openLightbox(galleryFrames, index){
     currentGallery = galleryFrames;
     currentIndex = index;
-    showCurrent();
+    returnFocus = document.activeElement;
+    previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     lightbox.classList.add('open');
+    lightbox.setAttribute('aria-hidden', 'false');
+    showCurrent();
+    document.getElementById('lb-close').focus();
   }
   const BASE_URL = 'https://silvioguala.com/';
   function showCurrent(){
+    resetView();
+    lbImg.style.visibility = 'hidden';
     const frame = currentGallery[currentIndex];
     const img = frame.querySelector('img');
     const fullPath = img.dataset.full;
     lbImg.src = fullPath ? (BASE_URL + fullPath) : img.src;
     lbImg.alt = img.alt;
+    if(lbImg.complete) fitImage();
     const tag = frame.querySelector('.tag');
     lbCaption.textContent = tag ? tag.textContent + ` — ${currentIndex+1}/${currentGallery.length}` : '';
   }
-  function closeLightbox(){ lightbox.classList.remove('open'); }
+  function closeLightbox(){
+    resetView();
+    lightbox.classList.remove('open');
+    lightbox.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = previousOverflow;
+    if(returnFocus) returnFocus.focus();
+  }
   function nextImg(){ currentIndex = (currentIndex+1) % currentGallery.length; showCurrent(); }
   function prevImg(){ currentIndex = (currentIndex-1+currentGallery.length) % currentGallery.length; showCurrent(); }
 
   document.querySelectorAll('.gallery').forEach(gallery => {
     const frames = Array.from(gallery.querySelectorAll('.frame'));
     frames.forEach((frame, i) => {
+      frame.tabIndex = 0;
+      frame.setAttribute('role', 'button');
+      frame.setAttribute('aria-label', `Apri foto: ${frame.querySelector('img').alt}`);
       frame.addEventListener('click', () => openLightbox(frames, i));
+      frame.addEventListener('keydown', e => {
+        if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); openLightbox(frames, i); }
+      });
     });
   });
 
   document.getElementById('lb-close').addEventListener('click', closeLightbox);
   document.getElementById('lb-next').addEventListener('click', nextImg);
   document.getElementById('lb-prev').addEventListener('click', prevImg);
-  lightbox.addEventListener('click', (e) => { if(e.target === lightbox) closeLightbox(); });
+  lightbox.addEventListener('click', (e) => { if(suppressClick){ suppressClick = false; return; } if(e.target === lightbox || (e.target === lbStage && zoom === 1)) closeLightbox(); });
   document.addEventListener('keydown', (e) => {
     if(!lightbox.classList.contains('open')) return;
+    if(e.key === 'Tab'){
+      const buttons = Array.from(lightbox.querySelectorAll('button:not(:disabled)'));
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+      else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+    }
+    if(['Escape', 'ArrowRight', 'ArrowLeft'].includes(e.key)) e.preventDefault();
     if(e.key === 'Escape') closeLightbox();
     if(e.key === 'ArrowRight') nextImg();
     if(e.key === 'ArrowLeft') prevImg();
